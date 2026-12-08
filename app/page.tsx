@@ -336,6 +336,7 @@ export default function Home() {
     </>:<section className="tool-page container"><button className="back" onClick={()=>{setActive(null);window.scrollTo(0,0);}}><ArrowLeft size={15} style={{verticalAlign:"middle"}}/> Back to all tools</button>{["pdf-merger","pdf-splitter","pdf-editor","image-to-pdf","qr-generator"].includes(active.id)
   ? <AdvancedToolRunner key={active.id} tool={active}/>
   : <ToolRunner key={active.id} tool={active}/>}
+      </section>}
     <footer className="footer"><div className="container" style={{display:"flex",justifyContent:"space-between",gap:12,flexWrap:"wrap"}}><span>© {new Date().getFullYear()} NexaTools. All rights reserved.</span><span>Built for speed and simplicity.</span></div></footer>
   </main>;
 }
