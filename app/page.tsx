@@ -1,6 +1,8 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
+import QRCode from "qrcode";
 import { Search, ArrowLeft, Copy, Download, Wrench, Sparkles, FileText, Image as ImageIcon, Code2, Calculator, Check } from "lucide-react";
 
 type Tool = { id: string; name: string; category: string; description: string; icon: string };
@@ -29,9 +31,14 @@ const tools: Tool[] = [
   {id:"image-compressor",name:"Image Compressor",category:"Images",description:"Compress JPG, PNG and WebP images locally.",icon:"▧"},
   {id:"image-resizer",name:"Image Resizer",category:"Images",description:"Resize an image using your browser.",icon:"□"},
   {id:"image-converter",name:"Image Format Converter",category:"Images",description:"Convert images to PNG, JPEG or WebP.",icon:"▧"},
-  {id:"image-color",name:"Image Color Picker",category:"Images",description:"Pick a pixel color from an uploaded image.",icon:"◉"}
+  {id:"image-color",name:"Image Color Picker",category:"Images",description:"Pick a pixel color from an uploaded image.",icon:"◉"},
+{id:"pdf-merger",name:"PDF Merger",category:"PDF",description:"Combine multiple PDF files into one.",icon:"PDF"},
+{id:"pdf-splitter",name:"PDF Splitter",category:"PDF",description:"Extract selected pages from a PDF.",icon:"PDF"},
+{id:"pdf-editor",name:"PDF Editor",category:"PDF",description:"Add text to your PDF documents.",icon:"PDF"},
+{id:"image-to-pdf",name:"Image to PDF",category:"PDF",description:"Convert images into a PDF document.",icon:"IMG"},
+{id:"qr-generator",name:"QR Code Generator",category:"Developer",description:"Create QR codes from text or URLs.",icon:"QR"}
 ];
-const categories = ["All","Text","Developer","Calculators","Images"];
+const categories = ["All","Text","Developer","Calculators","Images","PDF"];
 
 function saveText(text: string, filename = "nexatools-output.txt") {
   const blob = new Blob([text], {type:"text/plain;charset=utf-8"});
@@ -163,6 +170,154 @@ function ToolRunner({tool}:{tool:Tool}) {
   </div>;
 }
 
+function AdvancedToolRunner({tool}:{tool:Tool}) {
+  const [files,setFiles] = useState<File[]>([]);
+  const [message,setMessage] = useState("");
+  const [text,setText] = useState("");
+  const [pages,setPages] = useState("1");
+  const [qr,setQr] = useState("");
+  const [preview,setPreview] = useState("");
+
+  const download = (bytes:Uint8Array, filename:string, type="application/pdf") => {
+    const blob = new Blob([new Uint8Array(bytes).buffer],{type});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href=url;
+    a.download=filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const run = async () => {
+    setMessage("");
+    try {
+      if(tool.id==="qr-generator") {
+        if(!qr.trim()) throw new Error("Enter text or a website URL first.");
+        const url = await QRCode.toDataURL(qr,{width:800,margin:2});
+        setPreview(url);
+        setMessage("QR code created successfully.");
+        return;
+      }
+
+      if(tool.id==="image-to-pdf") {
+        if(!files.length) throw new Error("Choose at least one JPG or PNG image.");
+        const pdf = await PDFDocument.create();
+        for(const file of files) {
+          const bytes = await file.arrayBuffer();
+          let image;
+          if(file.type==="image/jpeg") image=await pdf.embedJpg(bytes);
+          else if(file.type==="image/png") image=await pdf.embedPng(bytes);
+          else throw new Error("Please use JPG or PNG images.");
+          const page=pdf.addPage([595,842]);
+          const scale=Math.min(555/image.width,802/image.height);
+          const w=image.width*scale;
+          const h=image.height*scale;
+          page.drawImage(image,{x:(595-w)/2,y:(842-h)/2,width:w,height:h});
+        }
+        download(await pdf.save(),"nexatools-images.pdf");
+        setMessage("Your PDF has been created.");
+        return;
+      }
+
+      if(!files.length) throw new Error("Choose PDF file(s) first.");
+
+      if(tool.id==="pdf-merger") {
+        if(files.length<2) throw new Error("Choose at least two PDF files.");
+        const merged=await PDFDocument.create();
+        for(const file of files) {
+          const source=await PDFDocument.load(await file.arrayBuffer());
+          const copied=await merged.copyPages(source,source.getPageIndices());
+          copied.forEach(page=>merged.addPage(page));
+        }
+        download(await merged.save(),"nexatools-merged.pdf");
+        setMessage("PDF files merged successfully.");
+        return;
+      }
+
+      const source=await PDFDocument.load(await files[0].arrayBuffer());
+
+      if(tool.id==="pdf-splitter") {
+        const indexes=new Set<number>();
+        pages.split(",").forEach(part=>{
+          const range=part.trim().split("-");
+          const start=Number(range[0]);
+          const end=range.length>1?Number(range[1]):start;
+          if(!Number.isInteger(start)||!Number.isInteger(end)||start<1||end<start||end>source.getPageCount()) {
+            throw new Error("Invalid page range. Example: 1,3-5");
+          }
+          for(let i=start;i<=end;i++) indexes.add(i-1);
+        });
+        if(!indexes.size) throw new Error("Enter page numbers to extract.");
+        const result=await PDFDocument.create();
+        const copied=await result.copyPages(source,[...indexes].sort((a,b)=>a-b));
+        copied.forEach(page=>result.addPage(page));
+        download(await result.save(),"nexatools-split.pdf");
+        setMessage("Selected pages extracted successfully.");
+        return;
+      }
+
+      if(tool.id==="pdf-editor") {
+        if(!text.trim()) throw new Error("Enter the text you want to add.");
+        const page=source.getPage(0);
+        const font=await source.embedFont(StandardFonts.Helvetica);
+        page.drawText(text,{x:50,y:page.getHeight()-80,size:16,font,color:rgb(0.1,0.1,0.1),maxWidth:page.getWidth()-100});
+        download(await source.save(),"nexatools-edited.pdf");
+        setMessage("Text added to the first PDF page.");
+      }
+    } catch(e) {
+      setMessage(e instanceof Error?e.message:"Something went wrong. Check your files.");
+    }
+  };
+
+  const isQr=tool.id==="qr-generator";
+  const isSplit=tool.id==="pdf-splitter";
+  const isEditor=tool.id==="pdf-editor";
+
+  return <div className="tool-panel">
+    <h1>{tool.name}</h1>
+    <p>{tool.description} Files are processed in your browser.</p>
+
+    {isQr ? <>
+      <label className="label">Text or website URL</label>
+      <input className="field" value={qr} onChange={e=>setQr(e.target.value)} placeholder="https://example.com"/>
+    </> : <>
+      <label className="label">{tool.id==="image-to-pdf"?"Choose JPG or PNG images":"Choose PDF file(s)"}</label>
+      <input className="field" type="file" accept={tool.id==="image-to-pdf"?"image/jpeg,image/png":"application/pdf"} multiple={tool.id==="pdf-merger"||tool.id==="image-to-pdf"} onChange={e=>{setFiles(Array.from(e.target.files||[]));setMessage("");}}/>
+      {files.length>0 && <div className="output">{files.map(f=>f.name).join("\n")}</div>}
+    </>}
+
+    {isSplit && <>
+      <label className="label">Pages to extract</label>
+      <input className="field" value={pages} onChange={e=>setPages(e.target.value)} placeholder="Example: 1,3-5"/>
+      <p>Use page numbers separated by commas or ranges.</p>
+    </>}
+
+    {isEditor && <>
+      <label className="label">Text to add to first page</label>
+      <textarea className="field" value={text} onChange={e=>setText(e.target.value)} placeholder="Enter text to add to your PDF"/>
+    </>}
+
+    <div className="actions">
+      <button className="btn" onClick={run}> {isQr?"Generate QR Code":isSplit?"Split PDF":isEditor?"Add Text and Download":"Process and Download"} </button>
+    </div>
+
+    {preview && <div style={{marginTop:18}}>
+      <img src={preview} alt="Generated QR code" style={{width:220,maxWidth:"100%"}}/>
+      <div className="actions">
+        <button className="btn secondary" onClick={()=>{
+          const a=document.createElement("a");
+          a.href=preview;
+          a.download="nexatools-qr.png";
+          a.click();
+        }}>Download QR Code</button>
+      </div>
+    </div>}
+
+    {message && <div className="output">{message}</div>}
+    <div className="notice">Your files are processed locally in your browser. PDF Editor currently adds new text to the first page; it does not edit existing PDF text.</div>
+  </div>;
+}
+
 export default function Home() {
   const [query,setQuery]=useState("");
   const [category,setCategory]=useState("All");
@@ -170,15 +325,17 @@ export default function Home() {
   const filtered=useMemo(()=>tools.filter(t=>(category==="All"||t.category===category)&&(`${t.name} ${t.description} ${t.category}`).toLowerCase().includes(query.toLowerCase())),[category,query]);
   const countBy=(c:string)=>tools.filter(t=>t.category===c).length;
   return <main>
-    <header className="header"><div className="container header-inner"><a href="#" className="logo">Nexa<span>Tools</span></a><nav className="nav"><a href="#tools">All tools</a><a href="#about">About</a><a href="mailto:hello@example.com">Contact</a></nav><span className="eyebrow">25 free tools</span></div></header>
+    <header className="header"><div className="container header-inner"><a href="#" className="logo">Nexa<span>Tools</span></a><nav className="nav"><a href="#tools">All tools</a><a href="#about">About</a><a href="mailto:hello@example.com">Contact</a></nav><span className="eyebrow">30 free tools</span></div></header>
     {!active ? <>
-      <section className="hero"><div className="container"><span className="eyebrow"><Sparkles size={13}/> Simple tools for everyday work</span><h1>Get things done.<br/><span style={{color:"#536dfe"}}>Without the hassle.</span></h1><p>Fast, free online tools for text, images, calculations and development. No account needed.</p><div className="search"><Search size={18} className="search-icon"/><input aria-label="Search tools" placeholder="Search 25 free tools..." value={query} onChange={e=>setQuery(e.target.value)}/></div></div></section>
+      <section className="hero"><div className="container"><span className="eyebrow"><Sparkles size={13}/> Simple tools for everyday work</span><h1>Get things done.<br/><span style={{color:"#536dfe"}}>Without the hassle.</span></h1><p>Fast, free online tools for text, images, calculations and development. No account needed.</p><div className="search"><Search size={18} className="search-icon"/><input aria-label="Search tools" placeholder="Search 30 free tools..." value={query} onChange={e=>setQuery(e.target.value)}/></div></div></section>
       <section className="section container" id="tools"><div className="section-head"><div><h2>Explore tools</h2><div className="muted">Choose a tool and get started instantly.</div></div><div className="muted">{filtered.length} tools available</div></div>
         <div className="pills">{categories.map(c=><button key={c} className={`pill ${category===c?"active":""}`} onClick={()=>setCategory(c)}>{c}{c!=="All"?` (${countBy(c)})`:""}</button>)}</div>
         <div className="grid">{filtered.length?filtered.map(t=><button className="tool-card" key={t.id} onClick={()=>{setActive(t);window.scrollTo(0,0);}}><span className="tool-icon">{t.icon}</span><strong>{t.name}</strong><small>{t.description}</small></button>):<div className="empty">No tools match that search. Try another keyword.</div>}</div>
       </section>
       <section className="section container" id="about"><div className="tool-panel"><h2>Simple by design. Useful by default.</h2><p style={{marginTop:10}}>NexaTools brings everyday utilities together in one place. Many tools process your content directly in your browser, helping reduce unnecessary uploads.</p><div className="stats"><div className="stat"><strong>25</strong><small>Useful tools</small></div><div className="stat"><strong>4</strong><small>Categories</small></div><div className="stat"><strong>0</strong><small>Accounts required</small></div></div></div></section>
-    </>:<section className="tool-page container"><button className="back" onClick={()=>{setActive(null);window.scrollTo(0,0);}}><ArrowLeft size={15} style={{verticalAlign:"middle"}}/> Back to all tools</button><ToolRunner key={active.id} tool={active}/></section>}
+    </>:<section className="tool-page container"><button className="back" onClick={()=>{setActive(null);window.scrollTo(0,0);}}><ArrowLeft size={15} style={{verticalAlign:"middle"}}/> Back to all tools</button>{["pdf-merger","pdf-splitter","pdf-editor","image-to-pdf","qr-generator"].includes(active.id)
+  ? <AdvancedToolRunner key={active.id} tool={active}/>
+  : <ToolRunner key={active.id} tool={active}/>}
     <footer className="footer"><div className="container" style={{display:"flex",justifyContent:"space-between",gap:12,flexWrap:"wrap"}}><span>© {new Date().getFullYear()} NexaTools. All rights reserved.</span><span>Built for speed and simplicity.</span></div></footer>
   </main>;
 }
